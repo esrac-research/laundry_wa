@@ -1,0 +1,742 @@
+---
+title: "Quantifying infection risks and hand hygiene practices in household laundry using a quantitative microbial risk assessment framework"
+format:
+  html:
+    code-tools: true
+    code-overflow: wrap
+    code-line-numbers: true
+    embed-resources: true
+editor: visual
+code-annotations: hover
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code - package loading"
+
+#Install pacman once in Console:
+#install.packages("pacman")
+
+pacman::p_load(
+  readxl,
+  tidyverse,
+  truncdist,
+  triangle, 
+  gt,
+  ggtext
+  )
+```
+
+```{r}
+iterations <- 50000
+set.seed(25)
+```
+
+## Parameters
+
+### Surface/Contact Areas
+
+Hand/Contact Parameters
+
+```{r}
+#Total hand area (cm^2)
+A.hand<-runif(iterations, min=445, max=535) 
+
+#Fraction of hand in contact with laundry (full front palm and fingers)
+Frac.HS <-runif(iterations,min=0.13, max=0.25)
+
+#Fraction of hand in contact with face
+Frac.HF <-runif(iterations, min=0.008, max=0.012) 
+```
+
+Laundry Surface Area Estimate
+
+```{r}
+#surface area of clothing item (short sleeve shirt and long pants used - cm^2)
+Surface.area.laundry<-runif(iterations, min=4.9*10^3, max=1.8*10^4)
+
+#items of clothing per load
+Item.laundry<-runif(iterations, min=14, max=18)
+
+#total surface area of laundry (cm^2/load)
+A.laundry<- Surface.area.laundry*Item.laundry
+```
+
+### Viral Concentration Estimate
+
+```{r}
+#Viral load of influenza A in the respiratory fluid
+Viralload <-10^(rnorm(iterations,mean=6.94,sd=2.5))
+  
+# number of coughs/24 hr
+Freq.cough.day<-rtriangle(n=iterations, a=240, b=1872, c=864)
+  
+#cough particles dispersed to clothing mL/cough
+Volume.cough<-5.964*10^(-3)
+  
+#conversion ratio genome copies to PFU
+Conversion.ratio<-runif(iterations, min=10, max=509)
+ 
+#Total viral load per load of laundry  
+Conc.i.laundry<-(Viralload*Volume.cough*Freq.cough.day)/(Conversion.ratio*A.laundry)
+  
+#summary(Conc.i.laundry)
+```
+
+### Bacterial Concentration Estimate
+
+```{r}
+#Assumed 1 gram of feces per load of laundry
+Mass.feces <-1
+
+#E. faecium CFU/g feces
+Conc.feces_faecium <-runif(iterations,min=10^4, max=10^6)
+
+#E. faecium per load of laundry
+Conc.i.laundry_faecium<-Conc.feces_faecium*Mass.feces/A.laundry
+  
+#summary(Conc.i.laundry_faecium)
+```
+
+```{r}
+#E. coli CFU/g feces  
+Conc.feces_Ecoli <-runif(iterations,min=10^7, max=10^9)
+
+#E. coli per load of laundry
+Conc.i.laundry_Ecoli<-Conc.feces_Ecoli*Mass.feces/A.laundry
+  
+#summary(Conc.i.laundry_Ecoli)
+```
+
+### Contact Parameters
+
+```{r}
+# Contacts - wet
+n.HL.wet<- 9
+n.HM.wet<-14
+n.HE.wet<-4
+n.HN.wet<-10
+
+# Contacts - dry 
+n.HL.dry <- 13
+n.HM.dry <- 8
+n.HE.dry <- 3
+n.HN.dry <- 9
+```
+
+### Transfer Efficiencies
+
+```{r}
+TE.dry.flu  <- rtriangle(iterations, a = 4.74E-05, b = 4.94E-02, c = 8.77E-04)
+TE.wet.flu  <- rtriangle(iterations, a = 6.77E-04, b = 3.77E-02, c = 7.30E-03)
+TE.face.flu <- rtrunc(iterations, "norm", mean = 0.3390, sd = 0.1318, a = 0, b = 1)
+
+TE.dry.efaecium  <- rtriangle(iterations, a = 5.66E-05, b = 7.93E-03, c = 8.11E-04)
+TE.wet.efaecium  <- rtriangle(iterations, a = 1.11E-03, b = 4.00E-02, c = 7.68E-03)
+TE.face.efaecium <- 0.4099
+
+TE.dry.ecoli  <- rtriangle(iterations, a = 1.42E-05, b = 1.00E-02, c = 7.75E-04)
+TE.wet.ecoli  <- rtriangle(iterations, a = 4.35E-05, b = 6.58E-02, c = 1.82E-03)
+TE.face.ecoli <- rtrunc(iterations, "norm", mean = 0.3397, sd = 0.1604, a = 0, b = 1)
+```
+
+## Organism Function
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+get_organism_params <- function(organism, iterations, A.laundry) {
+  
+  if (organism == "Influenza A") {  
+    
+    TE.dry  <- TE.dry.flu
+    TE.wet  <- TE.wet.flu
+    TE.face <- TE.face.flu
+    
+    Reduc.wash   <- 4
+    Reduc.wash.c <- 2.34
+    
+    n.HF.wet <- n.HM.wet + n.HN.wet + n.HE.wet
+    n.HF.dry <- n.HM.dry + n.HN.dry + n.HE.dry
+    
+    Viralload        <- 10^(rnorm(iterations, mean = 6.94, sd = 2.5))
+    Freq.cough.day   <- rtriangle(iterations, a = 240, b = 1872, c = 864)
+    Volume.cough     <- 5.964 * 10^(-3)
+    Conversion.ratio <- runif(iterations, min = 10, max = 509)
+    
+    Conc.i.laundry <- (Viralload * Volume.cough * Freq.cough.day) /
+      (Conversion.ratio * A.laundry)
+    
+    alpha <- 4.29E-01
+    N50   <- 6.66E+05
+    beta  <- N50 / (2^(1 / alpha) - 1)
+    
+    cal_risk <- function(dose) {
+      1 - (1 + (dose / beta))^(-alpha)
+    }
+    
+  } else if (organism == "E.faecium") {
+    
+    TE.dry  <- TE.dry.efaecium
+    TE.wet  <- TE.wet.efaecium
+    TE.face <- TE.face.efaecium
+    
+    Reduc.wash   <- 5.35
+    Reduc.wash.c <- 0.82
+    
+    n.HF.wet <- n.HM.wet + n.HE.wet
+    n.HF.dry <- n.HM.dry + n.HE.dry
+    
+    Conc.feces     <- runif(iterations, min = 10^4, max = 10^6)
+    Mass.feces     <- 1
+    Conc.i.laundry <- Conc.feces * Mass.feces / A.laundry
+    
+    k <- 1 / 177
+    
+    cal_risk <- function(dose) {
+      1 - exp(-dose * k)
+    }
+    
+  } else if (organism == "E.coli") {
+    
+    TE.dry  <- TE.dry.ecoli
+    TE.wet  <- TE.wet.ecoli
+    TE.face <- TE.face.ecoli
+    
+    Reduc.wash   <- 4.32
+    Reduc.wash.c <- 0.26
+    
+    n.HF.wet <- n.HM.wet
+    n.HF.dry <- n.HM.dry
+    
+    Conc.feces     <- runif(iterations, min = 10^7, max = 10^9)
+    Mass.feces     <- 1
+    Conc.i.laundry <- Conc.feces * Mass.feces / A.laundry
+    
+    alpha <- 1.55E-01
+    N50   <- 2.11E+06
+    beta  <- N50 / (2^(1 / alpha) - 1)
+    
+    cal_risk <- function(dose) {
+      1 - (1 + (dose / beta))^(-alpha)
+    }
+  }
+  
+ list(
+    TE.dry         = TE.dry,
+    TE.wet         = TE.wet,
+    TE.face        = TE.face,
+    Reduc.wash     = Reduc.wash,
+    Reduc.wash.c   = Reduc.wash.c,
+    Conc.i.laundry = Conc.i.laundry,
+    n.HF.wet       = n.HF.wet,
+    n.HF.dry       = n.HF.dry,
+    cal_risk       = cal_risk,
+    Viralload      = if (exists("Viralload")) Viralload else NULL,
+    Freq.cough.day = if (exists("Freq.cough.day")) Freq.cough.day else NULL,
+    Conc.feces     = if (exists("Conc.feces")) Conc.feces else NULL
+  )
+}
+
+```
+
+## Run Dry Scenario
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+run_dry_scenario <- function(organism, params) {
+  
+  eventsname <- c("Hamper to washer", "Hand to face touch")
+  numevents  <- length(eventsname)
+  
+  Conc.h <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  Conc.l <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  Dose   <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  Risk   <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  
+  Conc.h.current <- 0
+  Conc.l.current <- params$Conc.i.laundry
+  
+  # Original depleting pool loop
+  for (i in 1:n.HL.dry) {
+    Conc.h.current <- Conc.h.current -
+      params$TE.dry * Frac.HS * (Conc.h.current - Conc.l.current)
+    Conc.l.current <- Conc.l.current -
+      params$TE.dry * Frac.HS * A.hand / A.laundry *
+      (Conc.l.current - Conc.h.current)
+  }
+  
+  Conc.h[1, ] <- Conc.h.current
+  Conc.l[1, ] <- Conc.l.current
+  Dose[1, ]   <- 0
+  Risk[1, ]   <- 0
+  
+  Conc.h.current <- Conc.h[1, ]
+  dose_current   <- Dose[1, ]
+  
+  # Original fixed integer loop for face contacts
+  for (i in 1:params$n.HF.dry) {
+    Conc.h.current <- (1 - params$TE.face * Frac.HF) * Conc.h.current
+    dose_current   <- dose_current +
+      Conc.h.current * params$TE.face * Frac.HF * A.hand
+  }
+  
+  Conc.h[2, ] <- Conc.h.current
+  Conc.l[2, ] <- Conc.l[1, ]
+  Dose[2, ]   <- dose_current
+  Risk[2, ]   <- params$cal_risk(Dose[2, ])
+  
+  bind_rows(
+    tibble(value = as.vector(t(Conc.h)), event = rep(eventsname, each = iterations), variable = "Conc.h"),
+    tibble(value = as.vector(t(Conc.l)), event = rep(eventsname, each = iterations), variable = "Conc.l"),
+    tibble(value = as.vector(t(Dose)),   event = rep(eventsname, each = iterations), variable = "Dose"),
+    tibble(value = as.vector(t(Risk)),   event = rep(eventsname, each = iterations), variable = "Risk")
+  ) |>
+    mutate(
+      microorganism = organism,
+      scenario      = "Baseline"
+    )
+}
+```
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+organisms <- c("E.coli", "E.faecium", "Influenza A")
+
+dry_results <- map(organisms, \(org) {
+  
+  params <- get_organism_params(
+    organism   = org,
+    iterations = iterations,
+    A.laundry  = A.laundry
+  )
+  
+  run_dry_scenario(org, params)
+  
+}) |> list_rbind()
+
+dry_summary <- dry_results |>
+  group_by(microorganism, scenario, event, variable) |>
+  summarize(
+    mean   = mean(value,   na.rm = TRUE),
+    sd     = sd(value,     na.rm = TRUE),
+    min    = min(value,    na.rm = TRUE),
+    max    = max(value,    na.rm = TRUE),
+    median = median(value, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+### Risk Table
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+dry_summary |>
+  filter(variable == "Risk", event == "Hand to face touch") |>
+  dplyr::select(microorganism, scenario, mean, sd, min, max, median) |>
+  gt() |>
+  tab_header(title = "Infection risk for handling dry laundry") |>
+  fmt_scientific(
+    columns = c( mean, sd, min, max, median),
+    decimals = 2,
+    exp_style = "E",
+    force_sign_n = TRUE
+  ) |>
+  sub_missing(
+    columns = everything(),
+    missing_text = ""
+  )
+
+```
+
+### Violin Plot
+
+```{r}
+#| echo: false
+#| output: false
+
+annotation_dry <- data.frame(
+  microorganism = factor("Influenza A", levels = c("*E. coli*", "*E. faecium*", "Influenza A")),
+  x = 3.6, 
+  y = c(1e-4, 1e-6),
+  label = c("1:10,000", "1:1,000,000"),
+  color = c("#b22222", "#4a4590")
+)
+
+dry_results |>
+  filter(
+    variable == "Risk",
+    event == "Hand to face touch"
+  ) |>
+  mutate(
+    microorganism = factor(microorganism,
+                           levels = c("E.coli", "E.faecium", "Influenza A"),
+                           labels = c("*E. coli*", "*E. faecium*", "Influenza A"))
+  ) |>
+  ggplot(aes(x = microorganism, y = value, fill = microorganism)) +
+  geom_violin(trim = TRUE, alpha = 0.5) +
+  geom_boxplot(width = 0.1, outlier.shape = NA, alpha = 0.5) +
+  scale_y_log10(
+    labels = scales::label_scientific(),
+    breaks = 10^seq(-16, 0, by = 1)
+  ) +
+  geom_hline(yintercept = 1e-4, linetype = "dashed",
+             color = "#b22222", linewidth = 0.7) +
+  geom_hline(yintercept = 1e-6, linetype = "dashed",
+             color = "#4a4590", linewidth = 0.7) +
+  geom_text(
+    data = annotation_dry,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    color = annotation_dry$color,
+    hjust = 0,
+    vjust = -0.4,
+    size = 3
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c(
+    "*E. coli*"       = "#b400cc",
+    "*E. faecium*"    = "#0074cc",
+    "Influenza A"   = "#2f8f62"
+  )) +
+  coord_cartesian(clip = "off") +
+  labs(
+    title = NULL,
+    x = NULL,
+    y = "Infection Risk (log scale)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title    = element_text(face = "bold"),
+    axis.text.x   = element_markdown(),
+    legend.text      = element_markdown(),
+    legend.position = "right",
+    panel.grid.minor = element_blank(),
+    plot.margin      = margin(r = 40)
+  )
+
+ggsave("WA_Risk_dry.png", dpi=600, dev='png', height=5.5, width=8, units="in")
+
+#![](WA_Risk_dry.png){#fig-logo width=50%}
+```
+
+![](WA_Risk_dry.png){#fig-logo width="95%"}
+
+### Exposure Dose Table
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+dry_summary |>
+  filter(variable == "Dose", event == "Hand to face touch") |>
+  dplyr::select(microorganism, mean, sd, min, max, median) |>
+  gt() |>
+  tab_header(title = "Total Exposed Dose for Handling Dry Laundry (pathogens)") |>
+  fmt_scientific(
+    columns = c(mean, sd, min, max, median),
+    decimals = 2,
+    exp_style = "E",
+    force_sign_n = TRUE
+  ) |>
+  sub_missing(columns = everything(), missing_text = "")
+```
+
+## Run Wet Scenario
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+run_wet_scenario <- function(organism, scenario, reduction_type, params) {
+  
+  reduction <- if (reduction_type == "control") {
+    params$Reduc.wash.c
+  } else {
+    params$Reduc.wash
+  }
+  
+  eventsname <- c("Washer to dryer", "Hand to face touch")
+  numevents <- length(eventsname)
+  
+  Conc.h <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  Conc.l <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  Dose   <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  Risk   <- matrix(nrow = numevents, ncol = iterations, dimnames = list(eventsname, NULL))
+  
+  Conc.h.current <- 0
+  Conc.l.current <- params$Conc.i.laundry / 10^(reduction)
+  
+  for (i in 1:n.HL.wet) {
+    Conc.h.current <- Conc.h.current -
+      params$TE.wet * Frac.HS * (Conc.h.current - Conc.l.current)
+    
+    Conc.l.current <- Conc.l.current -
+      params$TE.wet * Frac.HS * A.hand / A.laundry *
+      (Conc.l.current - Conc.h.current)
+  }
+  
+  Conc.h[1, ] <- Conc.h.current
+  Conc.l[1, ] <- Conc.l.current
+  Dose[1, ] <- 0
+  Risk[1, ] <- 0
+  
+  Conc.h.current <- Conc.h[1, ]
+  dose_current <- Dose[1, ]
+  
+  for (i in 1:params$n.HF.wet) {
+    Conc.h.current <- (1 - params$TE.face * Frac.HF) * Conc.h.current
+    
+    dose_current <- dose_current +
+      Conc.h.current * params$TE.face * Frac.HF * A.hand
+  }
+  
+  Conc.h[2, ] <- Conc.h.current
+  Conc.l[2, ] <- Conc.l[1, ]
+  Dose[2, ] <- dose_current
+  Risk[2, ] <- params$cal_risk(Dose[2, ])
+  
+  bind_rows(
+    tibble(value = as.vector(t(Conc.h)), event = rep(eventsname, each = iterations), variable = "Conc.h"),
+    tibble(value = as.vector(t(Conc.l)), event = rep(eventsname, each = iterations), variable = "Conc.l"),
+    tibble(value = as.vector(t(Dose)),   event = rep(eventsname, each = iterations), variable = "Dose"),
+    tibble(value = as.vector(t(Risk)),   event = rep(eventsname, each = iterations), variable = "Risk")
+  ) |>
+    mutate(
+      microorganism = organism,
+      scenario = scenario
+    )
+}
+```
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+# Store params from scenario run
+stored_params <- map(organisms, \(org) {
+  get_organism_params(
+    organism   = org,
+    iterations = iterations,
+    A.laundry  = A.laundry
+  )
+}) |> setNames(organisms)
+
+# Run scenarios using stored params
+wet_results <- map(organisms, \(org) {
+  bind_rows(
+    run_wet_scenario(org, "Baseline",     "control",      stored_params[[org]]),
+    run_wet_scenario(org, "Intervention", "intervention", stored_params[[org]])
+  )
+}) |> list_rbind()
+
+# Summary
+wet_summary <- wet_results |>
+  group_by(microorganism, scenario, event, variable) |>
+  summarize(
+    mean   = mean(value,   na.rm = TRUE),
+    sd     = sd(value,     na.rm = TRUE),
+    min    = min(value,    na.rm = TRUE),
+    max    = max(value,    na.rm = TRUE),
+    median = median(value, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+### Results Table
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+wet_summary |>
+  filter(variable == "Risk", event == "Hand to face touch") |>
+  dplyr::select(microorganism, scenario, mean, sd, min, max, median) |>
+  group_by(microorganism) |>
+  mutate(
+    baseline_mean = mean[scenario == "Baseline"],
+    `Percent Reduction in Mean` = if_else(
+      scenario == "Intervention",
+      (baseline_mean - mean) / baseline_mean,
+      NA_real_
+    ),
+    `Log Reduction in Mean` = if_else(
+      scenario == "Intervention",
+      log10(baseline_mean / mean),
+      NA_real_
+    )
+  ) |>
+  ungroup() |>
+  dplyr::select(
+    microorganism,
+    scenario,
+    mean,
+    sd, 
+    min,
+    max,
+    median,
+    `Percent Reduction in Mean`,
+    `Log Reduction in Mean`
+  ) |>
+  gt() |>
+  tab_header(title = "Infection risk for handling wet laundry") |>
+  fmt_scientific(
+    columns = c(mean, median, sd, min, max),
+    decimals = 2,
+    exp_style = "E",
+    force_sign_n = TRUE
+  ) |>
+  fmt_percent(
+    columns = `Percent Reduction in Mean`,
+    decimals = 3
+  ) |>
+  fmt_number(
+    columns = `Log Reduction in Mean`,
+    decimals = 2
+  ) |>
+  sub_missing(
+    columns = everything(),
+    missing_text = ""
+  )
+```
+
+### Violin Plot
+
+```{r}
+#| echo: false
+#| output: false
+
+annotation_wet <- data.frame(
+  microorganism = factor("Influenza A", levels = c("*E. coli*", "*E. faecium*", "Influenza A")),
+  x = 2.5, 
+  y = c(1e-4, 1e-6),
+  label = c("1:10,000", "1:1,000,000"),
+  color = c("#b22222", "#4a4590")
+)
+
+wet_results |>
+  filter(
+    variable == "Risk",
+    event == "Hand to face touch"
+  ) |>
+  mutate(
+    scenario = factor(scenario, levels = c("Baseline", "Intervention")),
+    microorganism = factor(microorganism,
+                           levels = c("E.coli", "E.faecium", "Influenza A"),
+                           labels = c("*E. coli*", "*E. faecium*", "Influenza A"))
+  ) |>
+  ggplot(aes(x = scenario, y = value, fill = scenario)) +
+  geom_violin(trim = TRUE, alpha = 0.5) +
+  geom_boxplot(width = 0.1, outlier.shape = NA, alpha = 0.5) +
+  facet_wrap(~microorganism, ncol = 3) +
+  scale_y_log10(
+    labels = scales::label_scientific(),
+    breaks = 10^seq(-16, 0, by = 1)
+  ) +
+  geom_hline(yintercept = 1e-4, linetype = "dashed",
+             color = "#b22222", linewidth = 0.7) +
+  geom_hline(yintercept = 1e-6, linetype = "dashed",
+             color = "#4a4590", linewidth = 0.7) +
+  # 2. Use geom_text with the filtered annotation data frame
+  geom_text(
+    data = annotation_wet,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    color = annotation_wet$color,
+    hjust = 0,
+    vjust = -0.4,
+    size = 3
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c(
+    "Baseline"     = "#b400cc",
+    "Intervention" = "#2f8f62"
+  )) +
+  
+  coord_cartesian(clip = "off") +
+  labs(
+    title = NULL,
+    x = NULL,
+    y = "Infection Risk (log scale)",
+    fill = "Scenario"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title       = element_text(face = "bold"),
+    strip.text       = element_markdown(),
+    legend.position  = "right",
+    panel.grid.minor = element_blank(),
+    plot.margin      = margin(r = 40) 
+  )
+
+ggsave("WA_Risk_wet.png", dpi=600, dev='png', height=6, width=8, units="in")
+
+#![](WA_Risk_wet.png){#fig-logo width=90%}
+```
+
+![](WA_Risk_wet.png){width="95%"}
+
+### Exposure Dose Table
+
+```{r}
+#| code-fold: true
+#| code-summary: "Show code"
+
+wet_summary |>
+  filter(variable == "Dose", event == "Hand to face touch") |>
+  dplyr::select(microorganism, scenario, mean, sd, min, max, median) |>
+  group_by(microorganism) |>
+  mutate(
+    baseline_mean = mean[scenario == "Baseline"],
+    `Percent Reduction in Mean` = if_else(
+      scenario == "Intervention",
+      (baseline_mean - mean) / baseline_mean,
+      NA_real_
+    ),
+    `Log Reduction in Mean` = if_else(
+      scenario == "Intervention",
+      log10(baseline_mean / mean),
+      NA_real_
+    )
+  ) |>
+  ungroup() |>
+  dplyr::select(
+    microorganism,
+    scenario,
+    mean,
+    sd,
+    min,
+    max,
+    median,
+    `Percent Reduction in Mean`,
+    `Log Reduction in Mean`
+  ) |>
+  gt() |>
+  tab_header(title = "Cumulative Dose for Handling Wet Laundry (pathogens)") |>
+  fmt_scientific(
+    columns = c(mean, sd, min, max, median),
+    decimals = 2,
+    exp_style = "E",
+    force_sign_n = TRUE
+  ) |>
+  fmt_percent(
+    columns = `Percent Reduction in Mean`,
+    decimals = 3
+  ) |>
+  fmt_number(
+    columns = `Log Reduction in Mean`,
+    decimals = 2
+  ) |>
+  sub_missing(columns = everything(), missing_text = "")
+```
